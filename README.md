@@ -1,41 +1,20 @@
-# AMIOS — Phase 1 MVP: Market Scanner + Opportunity Discovery Engine
+# AMIOS: market scanner prototype (phase 1)
 
-This is a working implementation of the first phase of the AMIOS architecture
-(see the companion `AMIOS_Architecture.md`): the **Market Scanner Oracle**
-and the **Opportunity Discovery Engine** filter funnel, built in Python /
-FastAPI as agreed.
+AMIOS is an early prototype of a stock market scanner, written in Python with FastAPI. This first phase covers two parts of a bigger plan: a **market scanner** that picks out stocks doing something unusual, and a **discovery funnel** that runs each of those stocks through a series of checks and keeps a record of why each one passed or failed.
 
-It runs end-to-end today using a mock equities data adapter (clearly labeled
-as simulated) so you can see the full pipeline and evidence trail without a
-live broker API key. Swapping in a real feed means writing one new adapter
-class — no pipeline or filter code changes required.
+It runs on **simulated data only**. The data comes from a mock adapter that labels everything as simulated, so you can run the whole pipeline without a broker API key. It doesn't trade and it doesn't give advice. Connecting a real data feed later should only need one new adapter class; the pipeline and the filters wouldn't change.
 
-## What's implemented
+## What's in it
 
-- **`app/core/models.py`** — canonical data contracts: `Evidence`,
-  `SourceRecord`, `RawMarketSnapshot`, `ScanCandidate`, `CandidateDossier`,
-  `FilterResult`. Every later phase (Technical/Fundamental/Debate/Judge
-  Oracles) will consume these same objects.
-- **`app/core/adapters/`** — the `AssetClassAdapter` interface, plus a mock
-  equities adapter. This is the extension point for new asset classes and
-  real data sources.
-- **`app/core/scanner/market_scanner.py`** — the Market Scanner Oracle:
-  cheap quantitative pass, surfaces only assets with a stated reason
-  (relative volume spike, intraday move threshold).
-- **`app/core/discovery/`** — the 8-stage Opportunity Discovery Engine
-  funnel: liquidity → technical → news impact → institutional → macro →
-  sector strength → risk → research quality validation.
-  - Liquidity, Technical, Risk, and Research Quality are fully implemented.
-  - News/Institutional/Macro/Sector are **honest, non-blocking stubs**
-    (`deferred_stage.py`) until their backing Oracles are built in Phase 3 —
-    they never fabricate a score, and they're capped into the Research
-    Quality Score so no dossier can claim more certainty than it's earned.
-- **`app/api/`** — FastAPI routes: `/health`, `/sources` (full Source
-  Registry with legal basis per source), `/scan` (run one full cycle,
-  returns the shortlist *and* the complete audit trail for every candidate
-  considered, including eliminated ones).
-- **`tests/test_pipeline.py`** — end-to-end tests, including a regression
-  test asserting deferred stages never silently eliminate a candidate.
+- **`app/core/models.py`**: the data shapes everything else passes around, like `Evidence`, `SourceRecord`, `RawMarketSnapshot`, `ScanCandidate`, `CandidateDossier` and `FilterResult`. Later phases are meant to reuse these.
+- **`app/core/adapters/`**: the `AssetClassAdapter` interface and the mock equities adapter. A new data source or asset class goes here.
+- **`app/core/scanner/market_scanner.py`**: the first, cheap pass. A stock only gets through if there's a stated reason, for example volume well above its 20-day average or a big move during the day.
+- **`app/validators/`**: the evidence validator, which runs before the funnel. Each rule is a small function (price exists, volume exists, timestamp is fresh, source is reliable enough, asset class is supported). A stock with missing or stale data stops here.
+- **`app/core/discovery/`**: the funnel itself, eight stages in this order: liquidity, technical, news impact, institutional activity, macro, sector strength, risk, research quality.
+  - Liquidity, technical, risk and research quality are working.
+  - News, institutional, macro and sector are placeholders for now (`deferred_stage.py`). They never make up a score and never knock a stock out. Because they're empty, the research quality score is capped, so no result looks more certain than the data behind it.
+- **`app/api/`**: three FastAPI routes. `/health`, `/sources` (every data source with its legal basis) and `/scan`, which runs one full cycle and returns the shortlist plus the full record for every stock it looked at, including the ones that got rejected.
+- **`tests/`**: 15 tests. `test_evidence_validator.py` covers the validation rules; `test_pipeline.py` runs the whole flow and checks that the placeholder stages never quietly reject a stock.
 
 ## Running it
 
@@ -44,38 +23,28 @@ pip install -r requirements.txt
 PYTHONPATH=. uvicorn app.main:app --reload
 ```
 
-Then visit `http://127.0.0.1:8000/docs` for interactive API docs, or:
+Then open `http://127.0.0.1:8000/docs` for the interactive API docs, or call the scan directly:
 
 ```bash
 curl http://127.0.0.1:8000/scan
 ```
 
-## Running tests
+## Running the tests
 
 ```bash
 PYTHONPATH=. pytest tests/ -v
 ```
 
-## Design notes carried over from the architecture doc
+## How it's designed
 
-- **Nothing is a bare number.** Every score is attached to `Evidence`
-  (source name, observed-at timestamp, fetched-at timestamp).
-- **Elimination is centralized.** Only `CandidateDossier.record()` decides
-  whether a candidate is out — filter stages themselves are pure functions
-  that return a `FilterResult` and never mutate state directly.
-- **Rejected candidates are kept, not discarded.** `/scan` returns
-  `full_audit_trail` for every candidate scanned, eliminated or not, so
-  "why did X fail to qualify" is always answerable.
-- **Freshness matters.** Research Quality Validation checks snapshot age
-  against a configurable staleness threshold and halves quality if stale,
-  rather than silently treating old data as current.
+- **Every score comes with its evidence.** A number is always attached to an `Evidence` record: where it came from, when it was observed and when it was fetched.
+- **Only one place decides that a stock is out.** That's `CandidateDossier.record()`. The filter stages just return a `FilterResult` and don't change anything themselves, which keeps them easy to test.
+- **Rejected stocks are kept.** `/scan` returns `full_audit_trail` for everything it scanned, so you can always answer "why didn't X make the list?"
+- **Old data counts for less.** The research quality stage checks how old each snapshot is against a setting in `config.py`. If the data is stale, the quality score is halved instead of being treated as current.
 
-## Next steps (Phase 2+)
+## What's next
 
-1. Replace `MockEquitiesAdapter` with a real licensed feed adapter.
-2. Implement the Technical, Fundamental, and full Risk Oracles to replace
-   the current lightweight filter-stage proxies.
-3. Implement News Intelligence, Institutional Activity, Macro, and Sector
-   Rotation Oracles — this retires the `DeferredStage` stubs.
-4. Build the Debate Engine + Judge Oracle to turn the shortlist into
-   ranked, verdicted Opportunity DNA objects.
+1. Replace `MockEquitiesAdapter` with a real, licensed data feed.
+2. Build proper technical, fundamental and risk checks to replace the simple versions in the filter stages now.
+3. Build the news, institutional activity, macro and sector stages, so the placeholders can go.
+4. Add a step that compares the arguments for and against each shortlisted stock and ranks the final list.
